@@ -2,11 +2,12 @@
 import { computed, onMounted, ref } from 'vue'
 import { navigateTo, PAGE_PATHS } from '../constants/navigation'
 import { regionMonthlyPassPoints } from '../constants/points'
+import { STRIPE_LIVE_READY, STRIPE_PENDING_KEY, stripeRequest } from '../core/allRegionsPass'
 import { ACCESS_PASS_REGIONS } from '../data/accessPassRegions'
 import { findPromotionCampaign, promotionCampaignIdFromHash } from '../data/promotionCampaigns'
 
 type ModeratorEvaluation = { expiresAt: string; testPointsRemaining: number }
-type Account = { id: string; balance: number; initialPassIssued: boolean; createdAt: string; moderatorEvaluation: ModeratorEvaluation | null }
+type Account = { id: string; balance: number; initialPassIssued: boolean; createdAt: string; moderatorEvaluation: ModeratorEvaluation | null; allRegionsExpiresAt?: string | null }
 type LocalAccount = { accountId: string; recoveryCode: string }
 
 const gateUrl = (import.meta.env.VITE_ACCESS_GATE_URL || '').replace(/\/$/, '')
@@ -26,6 +27,9 @@ const ready = computed(() => Boolean(gateUrl))
 const accountId = computed(() => account.value?.id || '')
 const selectedRegionPrice = computed(() => regionMonthlyPassPoints(selectedRegionId.value))
 const moderatorEvaluation = computed(() => account.value?.moderatorEvaluation || null)
+const allRegionsExpiresAt = computed(() => account.value?.allRegionsExpiresAt || '')
+const allRegionsActive = computed(() => Boolean(allRegionsExpiresAt.value && Date.parse(allRegionsExpiresAt.value)>Date.now()))
+const pendingStripeOrder = ref(window.sessionStorage.getItem(STRIPE_PENDING_KEY)||'')
 
 function storedAccount(): LocalAccount | null {
   try {
@@ -102,6 +106,8 @@ async function claimModeratorInvitation(token: string) {
     }>('/moderator/claim', 'POST', { token })
     window.localStorage.setItem(storageKey, JSON.stringify({ accountId: data.accountId, recoveryCode: data.recoveryCode }))
     window.sessionStorage.removeItem(pendingOrderKey)
+    window.sessionStorage.removeItem(STRIPE_PENDING_KEY)
+    pendingStripeOrder.value=''
     window.sessionStorage.setItem(moderatorSessionKey, data.invitation.expiresAt)
     recoveryCode.value = data.recoveryCode
     await loadAccount()
@@ -122,8 +128,9 @@ async function loadAccount() {
     const data = await request<{ account: Account }>(`/accounts/${encodeURIComponent(stored.accountId)}`)
     account.value = data.account
     recoveryCode.value = stored.recoveryCode
-  } catch {
-    window.localStorage.removeItem(storageKey)
+  } catch (error) {
+    if (error instanceof Error && ["account_not_found", "http_404"].includes(error.message)) window.localStorage.removeItem(storageKey)
+    else status.value="一時的にアカウントを取得できません。復旧コードは保持しています。"
   }
 }
 
@@ -196,6 +203,7 @@ async function beginPurchase() {
 
 async function issue30DayPass() {
   if (!account.value || !selectedRegionId.value) return
+  if (allRegionsActive.value && !moderatorEvaluation.value) {status.value='全部込み30日パスが有効です。追加ポイントの消費は不要です。';return}
   busy.value = true
   try {
     const data = await request<{ pass: { expiresAt: string }; token: string }>('/passes/30d', 'POST', {
@@ -234,12 +242,47 @@ async function captureReturnedPayment() {
   }
 }
 
+async function beginStripePurchase() {
+  const a=storedAccount()
+  if(!STRIPE_LIVE_READY||!a||!account.value||moderatorEvaluation.value||moderatorSessionActive()||pendingStripeOrder.value)return
+  busy.value=true
+  try {
+    const result=await stripeRequest<{orderId:string;url:string}>('/stripe/checkout',a,{sku:'all_regions_30d'})
+    if(!/^https:\/\/checkout\.stripe\.com\//.test(result.url)||!/^order_[a-f0-9-]{36}$/i.test(result.orderId))throw new Error('invalid_session')
+    window.sessionStorage.setItem(STRIPE_PENDING_KEY,result.orderId);pendingStripeOrder.value=result.orderId
+    window.location.assign(result.url)
+  } catch {status.value='Stripe購入画面を開けませんでした。購入が完了したとは扱いません。';busy.value=false}
+}
+async function verifyStripeOrder() {
+  const a=storedAccount()
+  if(!STRIPE_LIVE_READY||!a||!pendingStripeOrder.value||moderatorEvaluation.value||moderatorSessionActive())return
+  busy.value=true
+  try {
+    const r=await stripeRequest<{ok:boolean;result:string}>('/stripe/status',a,{orderId:pendingStripeOrder.value})
+    if(r.ok&&r.result==='PASS_GRANTED') {
+      await loadAccount()
+      if(!allRegionsActive.value){status.value='決済処理は完了しました。利用権の反映を確認してください。再購入は不要です。';return}
+      pendingStripeOrder.value='';window.sessionStorage.removeItem(STRIPE_PENDING_KEY)
+      status.value='Stripeの支払いと全部込み30日パスを確認しました。'
+    } else if(r.ok&&r.result==='STRIPE_EXPIRED'){pendingStripeOrder.value='';window.sessionStorage.removeItem(STRIPE_PENDING_KEY);status.value='前の購入画面は未払いのまま期限切れです。新しく購入を開始できます。'} else {status.value='お支払いの確定をまだ確認できません。重ねて購入せず、「支払い状況を確認」を押してください。'}
+  }catch{status.value='Stripeの支払い状況を取得できません。再購入せず、時間をおいて確認してください。'}finally{busy.value=false}
+}
+async function handleStripeReturn() {
+  if(!STRIPE_LIVE_READY)return
+  const query=new URLSearchParams(window.location.search);const result=query.get('stripe_result'),order=query.get('stripe_order')
+  if(!result||!order||order!==pendingStripeOrder.value)return
+  query.delete('stripe_result');query.delete('stripe_order');const rest=query.toString();window.history.replaceState({},'',window.location.pathname+(rest?'?'+rest:'')+window.location.hash)
+  if(result==='cancel'){status.value='Stripeの画面から戻りました。支払い済みかどうか確認するまで重ねて購入しないでください。';return}
+  await verifyStripeOrder()
+}
+
 onMounted(async () => {
   const claimToken = moderatorClaimToken()
   const claimed = await claimModeratorInvitation(claimToken)
   if (!claimed) await loadAccount()
   if (!claimToken) trackMarketingEvent('access_gate_viewed')
   await captureReturnedPayment()
+  await handleStripeReturn()
   if (promotionCampaign && !account.value) {
     status.value = `${promotionCampaign.title}から来場しました。アカウントを用意し、0Pの24時間フリーパスを発行してください。`
   }
@@ -299,13 +342,20 @@ onMounted(async () => {
       <button type="button" :disabled="busy || !accountId || !ready || Boolean(moderatorEvaluation)" @click="beginPurchase">{{ moderatorEvaluation ? '評価用は購入不要' : 'PayPalで100Pを購入' }}</button>
     </section>
 
+    <section v-if="STRIPE_LIVE_READY && !moderatorEvaluation" class="access-card access-card--purchase" aria-labelledby="all-regions-title">
+      <p class="eyebrow">全部込み · STRIPE</p><h2 id="all-regions-title">全部込み30日パス</h2>
+      <p>¥1,000の一回払い。購入済みの期間に30日分を追加します。自動更新はありません。公開済み・利用可能なリージョンが対象です。先行プレビューのプレイ機能は準備中です。</p>
+      <p v-if="allRegionsActive" class="expiry">有効期限: {{ new Date(allRegionsExpiresAt).toLocaleString('ja-JP') }}</p>
+      <button v-if="!pendingStripeOrder" type="button" :disabled="busy || !accountId || !ready" @click="beginStripePurchase">Stripeで全部込み30日パスを購入</button>
+      <button v-else type="button" :disabled="busy" @click="verifyStripeOrder">支払い状況を確認</button>
+    </section>
     <section class="access-card" aria-labelledby="monthly-title">
       <p class="eyebrow">04 · 30 DAYS</p>
       <h2 id="monthly-title">リージョンの30日利用権を発行する</h2>
       <p>{{ moderatorEvaluation ? '付与された仮ポイントを使い、通常のプレイヤーと同じ手順で発行します。' : 'ポイントを購入した後、遊びたいリージョンを選んで発行します。' }}</p>
       <label class="region-select"><span>対象リージョン</span><select v-model="selectedRegionId" :disabled="busy || !accountId"><option v-for="region in ACCESS_PASS_REGIONS" :key="region.id" :value="region.id">{{ region.label_jp }} · {{ regionMonthlyPassPoints(region.id) }}P／30日</option></select></label>
       <p class="selected-price">選択中の値札: {{ selectedRegionPrice }}P／30日</p>
-      <button type="button" :disabled="busy || !accountId || (account?.balance ?? 0) < selectedRegionPrice" @click="issue30DayPass">{{ selectedRegionPrice }}Pで30日利用権を発行</button>
+      <button type="button" :disabled="busy || !accountId || (allRegionsActive && !moderatorEvaluation) || (account?.balance ?? 0) < selectedRegionPrice" @click="issue30DayPass">{{ selectedRegionPrice }}Pで30日利用権を発行</button>
     </section>
 
     <p class="status" role="status">{{ status }}</p>

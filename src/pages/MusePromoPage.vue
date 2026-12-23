@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import { readAccessAccount, verifyAllRegions } from '../core/allRegionsPass'
 import { generateShareQrDataUrl } from '../utils/qrToolkit'
 import { REGION_HELP_PROFILES } from '../data/regionHelpProfiles'
 import { findPromotionCampaign, promotionCampaignIdFromHash } from '../data/promotionCampaigns'
@@ -67,6 +68,12 @@ async function verifyPass() {
     passState.value = 'inactive'
     status.value = campaign ? 'このキャンペーンの発券期間は終了しています。' : '指定されたキャンペーンは利用できません。'
     return
+  }
+  const stored = readAccessAccount()
+  if (stored && gateUrl && selectedProfile.value) {
+    try {
+      if (await verifyAllRegions(gateUrl,stored,selectedProfile.value.regionId)) {passState.value='active';status.value='全部込み30日パスを確認しました。開始パケットを発行できます。';return}
+    }catch {/* fall back to existing free pass, not approval */}
   }
   const token = window.localStorage.getItem(initialPassKey)
   if (!token) {
