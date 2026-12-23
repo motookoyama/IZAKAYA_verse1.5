@@ -13,6 +13,8 @@ const adventuresUrl = `${import.meta.env.BASE_URL}adventures/index.html`
 const phase3VisualPreviews = [
   { id: 'g-no-kagenin-seiun-kyo', title: 'Gの影忍：星雲郷', description: '星雲郷の世界、凌河、主役機のビジュアルを紹介します。' },
   { id: 'ekubo-2-candidate', title: '電子妖精アバタモ★エクボ・ワールド', description: 'エクボたちとゲームゲートから広がる冒険の世界を紹介します。' },
+  { id: 'virtual-comic-market-candidate', title: 'バーチャルコミックマーケット', description: '架空の即売会と3つのサークルを紹介します。' },
+  { id: 'tetsushin-candidate', title: '料理の鉄神', description: '神話に着想を得た料理人たちの世界を紹介します。' },
 ].map((preview) => ({
   ...preview,
   href: `${import.meta.env.BASE_URL}region/${preview.id}/index.html`,
@@ -70,7 +72,7 @@ onMounted(async () => {
     <section class="hero-card" aria-label="第3期ビジュアル先行公開">
       <div class="hero-copy">
         <h2>第3期：ビジュアル先行公開</h2>
-        <p>2つの新しい世界の紹介を先行公開しています。プレイや利用権は別途ご案内します。</p>
+        <p>4つの新しい世界の紹介を先行公開しています。プレイや利用権は別途ご案内します。</p>
       </div>
       <div class="region-grid phase3-visual-grid">
         <a v-for="preview in phase3VisualPreviews" :key="preview.id" class="region-card phase3-visual-card" :href="preview.href">
