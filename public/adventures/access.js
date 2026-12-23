@@ -1,4 +1,5 @@
 const ACCESS_GATE_URL = 'https://izakaya2-accessgate-production-878376990978.asia-northeast1.run.app'
+const ACCOUNT_KEY = 'izakaya2.accessgate.account.v1'
 const INITIAL_PASS_KEY = 'izakaya2.accessgate.initial-pass.v1'
 const REGION_PASS_PREFIX = 'izakaya2.accessgate.region-pass.v1:'
 const MEASUREMENT_PREFIX = 'izakaya2.measurement.v1'
@@ -93,6 +94,44 @@ async function verify(token) {
   return response.ok && data.ok === true
 }
 
+// Same proof derivation and validation contract as src/core/allRegionsPass.ts.
+async function sha256(text) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
+  return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
+async function verifyAllRegions() {
+  if (!regionId || !globalThis.crypto?.subtle) return false
+  let account
+  try {
+    account = JSON.parse(window.localStorage.getItem(ACCOUNT_KEY) || 'null')
+  } catch {
+    return false
+  }
+  if (!account || typeof account.accountId !== 'string' || !account.accountId ||
+      typeof account.recoveryCode !== 'string' || !account.recoveryCode) return false
+  const token = await sha256('all_regions_30d:' + await sha256(account.recoveryCode))
+  const response = await fetch(`${ACCESS_GATE_URL}/passes/verify`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token, regionId }),
+  })
+  const data = await response.json().catch(() => ({}))
+  const pass = data.pass
+  return response.ok && data.ok === true && pass?.accountId === account.accountId &&
+    pass.sku === 'all_regions_30d' && pass.regionId === '*' &&
+    Date.parse(pass.expiresAt || '') > Date.now()
+}
+
+function unlock(message) {
+  unlocked = true
+  for (const link of gatedLinks) {
+    link.href = link.dataset.href
+    link.removeAttribute('aria-disabled')
+  }
+  if (status) status.textContent = message
+}
+
 async function unlockFromStoredPass() {
   const tokens = [
     window.localStorage.getItem(`${REGION_PASS_PREFIX}${regionId}`),
@@ -102,16 +141,16 @@ async function unlockFromStoredPass() {
   try {
     for (const token of tokens) {
       if (await verify(token)) {
-        unlocked = true
-        for (const link of gatedLinks) {
-          link.href = link.dataset.href
-          link.removeAttribute('aria-disabled')
-        }
-        if (status) status.textContent = '利用権を確認しました。開始テキスト、作例、V2カードを利用できます。'
+        unlock('利用権を確認しました。開始テキスト、作例、V2カードを利用できます。')
         return
       }
     }
-    if (status) status.textContent = '初回24Hフリーパス、またはこのリージョンの30日利用権をAccessGATEで発行してください。'
+    // The server (not a local timestamp) must confirm wildcard entitlement.
+    if (await verifyAllRegions()) {
+      unlock('全部込み30日パスを確認しました。開始テキスト、作例、V2カードを利用できます。')
+      return
+    }
+    if (status) status.textContent = '初回24Hフリーパス、リージョン別30日利用権、または全部込み30日パスをAccessGATEで発行してください。'
   } catch {
     if (status) status.textContent = '利用権を確認できませんでした。通信状態を確認して、もう一度開いてください。'
   }
