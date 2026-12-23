@@ -9,6 +9,16 @@ const navigateToRegion = (id: string) => {
   navigateTo(`region/${id}`)
 }
 const adventuresUrl = `${import.meta.env.BASE_URL}adventures/index.html`
+// Separate visual-only preview catalog: never used by AccessGATE or playable region registration.
+const phase3VisualPreviews = [
+  { id: 'g-no-kagenin-seiun-kyo', title: 'Gの影忍：星雲郷', description: '星雲郷の世界、凌河、主役機のビジュアルを紹介します。' },
+  { id: 'ekubo-2-candidate', title: '電子妖精アバタモ★エクボ・ワールド', description: 'エクボたちとゲームゲートから広がる冒険の世界を紹介します。' },
+].map((preview) => ({
+  ...preview,
+  href: `${import.meta.env.BASE_URL}region/${preview.id}/index.html`,
+  image: `${import.meta.env.BASE_URL}region/${preview.id}/01-keyvisual.webp`,
+}))
+
 
 const gateState = reactive<Record<string, ImageGateResult>>({})
 const displayRegions = computed(() => [...SHOWCASE_REGIONS].sort((left, right) => {
@@ -54,6 +64,26 @@ onMounted(async () => {
       <div class="hero-copy">
         <h2>2.0リージョン継承カタログ</h2>
         <p>1.6までの制作資産を継承し、2.0の検品・案内・体験設計へ接続します。</p>
+      </div>
+    </section>
+
+    <section class="hero-card" aria-label="第3期ビジュアル先行公開">
+      <div class="hero-copy">
+        <h2>第3期：ビジュアル先行公開</h2>
+        <p>2つの新しい世界の紹介を先行公開しています。プレイや利用権は別途ご案内します。</p>
+      </div>
+      <div class="region-grid phase3-visual-grid">
+        <a v-for="preview in phase3VisualPreviews" :key="preview.id" class="region-card phase3-visual-card" :href="preview.href">
+          <div class="region-media">
+            <img :src="preview.image" :alt="preview.title" loading="lazy" />
+            <span class="level-tag">VISUAL PREVIEW</span>
+          </div>
+          <div class="region-body">
+            <h3>{{ preview.title }}</h3>
+            <p class="desc">{{ preview.description }}</p>
+            <span>紹介を見る →</span>
+          </div>
+        </a>
       </div>
     </section>
 
@@ -306,6 +336,9 @@ onMounted(async () => {
   cursor: pointer;
   transition: transform 0.22s ease, border-color 0.22s ease;
 }
+
+.phase3-visual-grid { margin-top: 18px; }
+.phase3-visual-card { display: block; text-decoration: none; }
 
 .region-card:hover {
   transform: translateY(-2px);
